@@ -11,6 +11,7 @@ import AgoraRTC, {
   RemoteUser,
   UID,
 } from 'agora-rtc-react';
+
 import {
   AgoraVoiceAI,
   AgoraVoiceAIEvents,
@@ -21,9 +22,12 @@ import {
   type UserTranscription,
   type AgentTranscription,
 } from 'agora-agent-client-toolkit';
+
 import { AgentVisualizer } from 'agora-agent-uikit';
 import { MicButtonWithVisualizer } from 'agora-agent-uikit/rtc';
+
 import { DEFAULT_AGENT_UID } from '@/lib/agora';
+
 import {
   getCurrentInProgressMessage,
   getMessageList,
@@ -31,29 +35,32 @@ import {
   normalizeTimestampMs,
   normalizeTranscript,
 } from '@/lib/conversation';
+
 import { MicrophoneSelector } from './MicrophoneSelector';
+
 import {
   getConversationIssueSeverity,
   type ConnectionIssue,
 } from './ConversationErrorCard';
+
 import { ConnectionStatusPanel } from './ConnectionStatusPanel';
 import { QuickstartConversationLayout } from './QuickstartConversationLayout';
+
 import {
   QuickstartPipelineMetrics,
   type QuickstartAgentMetric,
 } from './QuickstartPipelineMetrics';
+
 import { QuickstartTranscriptPanel } from './QuickstartTranscriptPanel';
+
 import type { ConversationComponentProps } from '@/types/conversation';
 
-// Cap the displayed issues list to avoid overwhelming the UI during a cascade of errors.
 const MAX_CONNECTION_ISSUES = 6;
 
 type AgoraRtcWithParameters = typeof AgoraRTC & {
   setParameter?: (key: string, value: unknown) => void;
 };
 
-// Payload shape for signaling-level errors forwarded by the agent over RTM.
-// The `module` field identifies which backend subsystem (LLM / ASR / TTS) raised the error.
 type RtmMessageErrorPayload = {
   object: 'message.error';
   module?: string;
@@ -62,15 +69,12 @@ type RtmMessageErrorPayload = {
   send_ts?: number;
 };
 
-// Payload shape for SAL (Session Abstraction Layer) registration status messages.
-// VP_REGISTER_FAIL and VP_REGISTER_DUPLICATE indicate RTM channel subscription problems.
 type RtmSalStatusPayload = {
   object: 'message.sal_status';
   status?: string;
   timestamp?: number;
 };
 
-// Type guard for RTM signaling-level error payloads (object: 'message.error').
 function isRtmMessageErrorPayload(
   value: unknown,
 ): value is RtmMessageErrorPayload {
@@ -81,8 +85,9 @@ function isRtmMessageErrorPayload(
   );
 }
 
-// Type guard for RTM SAL status payloads (object: 'message.sal_status').
-function isRtmSalStatusPayload(value: unknown): value is RtmSalStatusPayload {
+function isRtmSalStatusPayload(
+  value: unknown,
+): value is RtmSalStatusPayload {
   return (
     !!value &&
     typeof value === 'object' &&
@@ -97,57 +102,88 @@ export default function ConversationComponent({
   onEndConversation,
 }: ConversationComponentProps) {
   const client = useRTCClient();
-  const remoteUsers = useRemoteUsers();
-  const [isEnabled, setIsEnabled] = useState(true);
-  const [isAgentConnected, setIsAgentConnected] = useState(false);
-  const [isConnectionDetailsOpen, setIsConnectionDetailsOpen] = useState(false);
 
-  // Tracks granular RTC connection state for the status dot.
-  // Agora states: DISCONNECTED | CONNECTING | CONNECTED | DISCONNECTING | RECONNECTING
-  const [connectionState, setConnectionState] = useState<string>('CONNECTING');
+  const remoteUsers = useRemoteUsers();
+
+  const [isEnabled, setIsEnabled] = useState(true);
+
+  const [isAgentConnected, setIsAgentConnected] = useState(false);
+
+  const [isConnectionDetailsOpen, setIsConnectionDetailsOpen] =
+    useState(false);
+
+  const [connectionState, setConnectionState] =
+    useState<string>('CONNECTING');
+
   const agentUID = String(DEFAULT_AGENT_UID);
+
   const [joinedUID, setJoinedUID] = useState<UID>(0);
 
-  // Transcript + agent state — managed with AgoraVoiceAI (see effect below).
   const [rawTranscript, setRawTranscript] = useState<
-    TranscriptHelperItem<Partial<UserTranscription | AgentTranscription>>[]
+    TranscriptHelperItem<
+      Partial<UserTranscription | AgentTranscription>
+    >[]
   >([]);
-  const [agentState, setAgentState] = useState<AgentState | null>(null);
-  const [agentMetrics, setAgentMetrics] = useState<QuickstartAgentMetric[]>([]);
-  const [connectionIssues, setConnectionIssues] = useState<ConnectionIssue[]>(
+
+  const [agentState, setAgentState] =
+    useState<AgentState | null>(null);
+
+  const [agentMetrics, setAgentMetrics] =
+    useState<QuickstartAgentMetric[]>([]);
+
+  const [connectionIssues, setConnectionIssues] =
+    useState<ConnectionIssue[]>([]);
+
+  /*
+   * CONNECTION ISSUE HANDLER
+   */
+  const addConnectionIssue = useCallback(
+    (issue: ConnectionIssue) => {
+      setConnectionIssues((prev) => {
+        const isDuplicate = prev.some(
+          (x) =>
+            x.agentUserId === issue.agentUserId &&
+            x.code === issue.code &&
+            x.message === issue.message &&
+            Math.abs(x.timestamp - issue.timestamp) < 1500,
+        );
+
+        if (isDuplicate) {
+          return prev;
+        }
+
+        return [issue, ...prev].slice(
+          0,
+          MAX_CONNECTION_ISSUES,
+        );
+      });
+    },
     [],
   );
-  const addConnectionIssue = useCallback((issue: ConnectionIssue) => {
-    setConnectionIssues((prev) => {
-      const isDuplicate = prev.some(
-        (x) =>
-          x.agentUserId === issue.agentUserId &&
-          x.code === issue.code &&
-          x.message === issue.message &&
-          Math.abs(x.timestamp - issue.timestamp) < 1500,
-      );
-      if (isDuplicate) return prev;
-      return [issue, ...prev].slice(0, MAX_CONNECTION_ISSUES);
-    });
-  }, []);
 
-  // Auto-open details panel as soon as a new issue is recorded.
+  /*
+   * OPEN CONNECTION DETAILS WHEN AN ISSUE APPEARS
+   */
   useEffect(() => {
     if (connectionIssues.length > 0) {
       setIsConnectionDetailsOpen(true);
     }
   }, [connectionIssues.length]);
 
-  // StrictMode guard: delay `useJoin`'s ready flag until after the fake-unmount
-  // cycle completes. React StrictMode fires cleanup synchronously before any
-  // setTimeout callback, so the first (fake) mount's timeout is always cancelled.
-  // Only the real second mount's timeout fires, meaning useJoin joins exactly once.
+  /*
+   * SMALL DELAY BEFORE JOINING
+   */
   const [isReady, setIsReady] = useState(false);
+
   useEffect(() => {
     let cancelled = false;
+
     const id = setTimeout(() => {
-      if (!cancelled) setIsReady(true);
+      if (!cancelled) {
+        setIsReady(true);
+      }
     }, 0);
+
     return () => {
       cancelled = true;
       clearTimeout(id);
@@ -155,6 +191,9 @@ export default function ConversationComponent({
     };
   }, []);
 
+  /*
+   * JOIN AGORA RTC CHANNEL
+   */
   const { isConnected: joinSuccess } = useJoin(
     {
       appid: process.env.NEXT_PUBLIC_AGORA_APP_ID!,
@@ -165,49 +204,55 @@ export default function ConversationComponent({
     isReady,
   );
 
-  // Create mic track only after the StrictMode fake-unmount cycle completes (isReady).
-  // Passing `true` here creates two tracks in StrictMode — the first publishes, then
-  // StrictMode cleanup closes it and the second takes over, causing a ~3s audio gap.
-  // isReady uses the same setTimeout(fn,0) pattern as useJoin: StrictMode cleanup fires
-  // synchronously before the timeout, so only the real second mount's timer fires.
-  // Do NOT pass `isEnabled` — that ties track lifetime to mute state and breaks the Web Audio
-  // graph inside MicButtonWithVisualizer. Mute uses track.setEnabled() only.
-  const { localMicrophoneTrack } = useLocalMicrophoneTrack(isReady);
+  /*
+   * MICROPHONE
+   */
+  const { localMicrophoneTrack } =
+    useLocalMicrophoneTrack(isReady);
 
-  // ENABLE_AUDIO_PTS is a module-level SDK parameter (not on the client instance).
-  // It must be set before publishing audio for transcript timing to be accurate.
+  /*
+   * ENABLE AUDIO PTS
+   */
   useEffect(() => {
-    if (!client) return;
+    if (!client) {
+      return;
+    }
+
     try {
-      (AgoraRTC as AgoraRtcWithParameters).setParameter?.(
+      (
+        AgoraRTC as AgoraRtcWithParameters
+      ).setParameter?.(
         'ENABLE_AUDIO_PTS',
         true,
       );
     } catch (error) {
-      console.warn('Could not set ENABLE_AUDIO_PTS:', error);
+      console.warn(
+        'Could not set ENABLE_AUDIO_PTS:',
+        error,
+      );
     }
   }, [client]);
 
-  // Track the auto-assigned RTC UID for token renewal and agent invite.
+  /*
+   * SAVE JOINED UID
+   */
   useEffect(() => {
     if (joinSuccess && client) {
       const uid = client.uid;
+
       if (uid !== null && uid !== undefined) {
         setJoinedUID(uid);
       }
     }
   }, [joinSuccess, client]);
 
-  // Initialize AgoraVoiceAI once the channel is joined.
-  //
-  // Gating on `isReady && joinSuccess` is critical for StrictMode safety:
-  //   - `isReady` ensures we are past the initial fake-unmount cycle, so this
-  //     effect only runs on the real mount (not the discarded fake one).
-  //   - Once `isReady` is true, React does NOT double-invoke this effect for
-  //     subsequent state changes (`joinSuccess` becoming true). That means
-  //     AgoraVoiceAI.init() is called exactly once.
+  /*
+   * AGORA VOICE AI
+   */
   useEffect(() => {
-    if (!isReady || !joinSuccess) return;
+    if (!isReady || !joinSuccess) {
+      return;
+    }
 
     let cancelled = false;
 
@@ -215,7 +260,9 @@ export default function ConversationComponent({
       try {
         const ai = await AgoraVoiceAI.init({
           rtcEngine: client,
-          rtmConfig: { rtmEngine: rtmClient },
+          rtmConfig: {
+            rtmEngine: rtmClient,
+          },
           renderMode: TranscriptHelperMode.TEXT,
           enableLog: true,
         });
@@ -223,41 +270,77 @@ export default function ConversationComponent({
         if (cancelled) {
           try {
             if (AgoraVoiceAI.getInstance() === ai) {
-              // Tear down only the instance created by this effect run.
               ai.unsubscribe();
               ai.destroy();
             }
           } catch {}
+
           return;
         }
 
-        ai.on(AgoraVoiceAIEvents.TRANSCRIPT_UPDATED, (t) => {
-          setRawTranscript([...t]);
-        });
-        // Agent state drives the visualizer, independent of RTC audio presence.
-        ai.on(AgoraVoiceAIEvents.AGENT_STATE_CHANGED, (_, event) =>
-          setAgentState(event.state),
+        /*
+         * TRANSCRIPT
+         */
+        ai.on(
+          AgoraVoiceAIEvents.TRANSCRIPT_UPDATED,
+          (t) => {
+            setRawTranscript([...t]);
+          },
         );
-        ai.on(AgoraVoiceAIEvents.AGENT_METRICS, (_, metrics) => {
-          setAgentMetrics((prev) => [...prev, metrics].slice(-8));
-        });
-        ai.on(AgoraVoiceAIEvents.MESSAGE_ERROR, (agentUserId, error) => {
-          addConnectionIssue({
-            id: `${Date.now()}-${agentUserId}-message-error-${error.code}`,
-            source: 'rtm',
-            agentUserId,
-            code: error.code,
-            message: error.message,
-            timestamp: normalizeTimestampMs(error.timestamp),
-          });
-        });
-        // SAL status: capture raw RTM messages so message.sal_status surfaces even if higher-level events don't.
+
+        /*
+         * AGENT STATE
+         */
+        ai.on(
+          AgoraVoiceAIEvents.AGENT_STATE_CHANGED,
+          (_, event) => {
+            setAgentState(event.state);
+          },
+        );
+
+        /*
+         * AGENT METRICS
+         */
+        ai.on(
+          AgoraVoiceAIEvents.AGENT_METRICS,
+          (_, metrics) => {
+            setAgentMetrics((prev) =>
+              [...prev, metrics].slice(-8),
+            );
+          },
+        );
+
+        /*
+         * MESSAGE ERROR
+         */
+        ai.on(
+          AgoraVoiceAIEvents.MESSAGE_ERROR,
+          (agentUserId, error) => {
+            addConnectionIssue({
+              id: `${Date.now()}-${agentUserId}-message-error-${error.code}`,
+              source: 'rtm',
+              agentUserId,
+              code: error.code,
+              message: error.message,
+              timestamp:
+                normalizeTimestampMs(
+                  error.timestamp,
+                ),
+            });
+          },
+        );
+
+        /*
+         * SAL STATUS
+         */
         ai.on(
           AgoraVoiceAIEvents.MESSAGE_SAL_STATUS,
           (agentUserId, salStatus) => {
             if (
-              salStatus.status === MessageSalStatus.VP_REGISTER_FAIL ||
-              salStatus.status === MessageSalStatus.VP_REGISTER_DUPLICATE
+              salStatus.status ===
+                MessageSalStatus.VP_REGISTER_FAIL ||
+              salStatus.status ===
+                MessageSalStatus.VP_REGISTER_DUPLICATE
             ) {
               addConnectionIssue({
                 id: `${Date.now()}-${agentUserId}-sal-${salStatus.status}`,
@@ -265,45 +348,68 @@ export default function ConversationComponent({
                 agentUserId,
                 code: salStatus.status,
                 message: `SAL status: ${salStatus.status}`,
-                timestamp: normalizeTimestampMs(salStatus.timestamp),
+                timestamp:
+                  normalizeTimestampMs(
+                    salStatus.timestamp,
+                  ),
               });
             }
           },
         );
-        // Agent error: capture raw RTM messages so message.error surfaces even if higher-level events don't.
-        ai.on(AgoraVoiceAIEvents.AGENT_ERROR, (agentUserId, error) => {
-          addConnectionIssue({
-            id: `${Date.now()}-${agentUserId}-agent-error-${error.code}`,
-            source: 'agent',
-            agentUserId,
-            code: error.code,
-            message: `${error.type}: ${error.message}`,
-            timestamp: normalizeTimestampMs(error.timestamp),
-          });
-        });
-        // subscribeMessage binds the toolkit to both RTC stream messages and RTM payloads.
+
+        /*
+         * AGENT ERROR
+         */
+        ai.on(
+          AgoraVoiceAIEvents.AGENT_ERROR,
+          (agentUserId, error) => {
+            addConnectionIssue({
+              id: `${Date.now()}-${agentUserId}-agent-error-${error.code}`,
+              source: 'agent',
+              agentUserId,
+              code: error.code,
+              message: `${error.type}: ${error.message}`,
+              timestamp:
+                normalizeTimestampMs(
+                  error.timestamp,
+                ),
+            });
+          },
+        );
+
+        /*
+         * SUBSCRIBE TO MESSAGES
+         */
         ai.subscribeMessage(agoraData.channel);
       } catch (error) {
         if (!cancelled) {
-          console.error('[AgoraVoiceAI] init failed:', error);
+          console.error(
+            '[AgoraVoiceAI] init failed:',
+            error,
+          );
         }
       }
     })();
 
     return () => {
       cancelled = true;
+
       try {
         const ai = AgoraVoiceAI.getInstance();
+
         if (ai) {
           ai.unsubscribe();
           ai.destroy();
         }
       } catch {}
     };
+
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isReady, joinSuccess]);
 
-  // Raw RTM parsing is kept as a fallback for signaling-level errors and SAL status.
+  /*
+   * RTM MESSAGE HANDLER
+   */
   useEffect(() => {
     const handleRtmMessage = (event: {
       message: string | Uint8Array;
@@ -312,30 +418,50 @@ export default function ConversationComponent({
       const payloadText =
         typeof event.message === 'string'
           ? event.message
-          : new TextDecoder().decode(event.message);
+          : new TextDecoder().decode(
+              event.message,
+            );
 
       let parsed: unknown;
+
       try {
         parsed = JSON.parse(payloadText);
       } catch {
         return;
       }
 
+      /*
+       * RTM MESSAGE ERROR
+       */
       if (isRtmMessageErrorPayload(parsed)) {
         const p = parsed;
+
         addConnectionIssue({
           id: `${Date.now()}-${event.publisher}-rtm-msg-error-${p.code ?? 'unknown'}`,
           source: 'rtm-signaling',
           agentUserId: event.publisher,
           code: p.code ?? 'unknown',
-          message: `${p.module ?? 'unknown'}: ${p.message ?? 'Unknown signaling error'}`,
-          timestamp: normalizeTimestampMs(p.send_ts ?? Date.now()),
+          message: `${
+            p.module ?? 'unknown'
+          }: ${
+            p.message ??
+            'Unknown signaling error'
+          }`,
+          timestamp:
+            normalizeTimestampMs(
+              p.send_ts ?? Date.now(),
+            ),
         });
+
         return;
       }
 
+      /*
+       * RTM SAL STATUS
+       */
       if (isRtmSalStatusPayload(parsed)) {
         const p = parsed;
+
         if (
           p.status === 'VP_REGISTER_FAIL' ||
           p.status === 'VP_REGISTER_DUPLICATE'
@@ -346,144 +472,344 @@ export default function ConversationComponent({
             agentUserId: event.publisher,
             code: p.status,
             message: `SAL status: ${p.status}`,
-            timestamp: normalizeTimestampMs(p.timestamp ?? Date.now()),
+            timestamp:
+              normalizeTimestampMs(
+                p.timestamp ?? Date.now(),
+              ),
           });
         }
       }
     };
 
-    rtmClient.addEventListener('message', handleRtmMessage);
-    return () => {
-      rtmClient.removeEventListener('message', handleRtmMessage);
-    };
-  }, [rtmClient, addConnectionIssue]);
+    rtmClient.addEventListener(
+      'message',
+      handleRtmMessage,
+    );
 
-  // The toolkit uses uid="0" for local user speech — remap to actual RTC UID
-  // so the transcript panel renders user messages on the correct side.
-  // Also normalize punctuation spacing for display when upstream text arrives compacted.
+    return () => {
+      rtmClient.removeEventListener(
+        'message',
+        handleRtmMessage,
+      );
+    };
+  }, [
+    rtmClient,
+    addConnectionIssue,
+  ]);
+
+  /*
+   * TRANSCRIPT
+   */
   const transcript = useMemo(() => {
-    return normalizeTranscript(rawTranscript, String(client.uid));
+    return normalizeTranscript(
+      rawTranscript,
+      String(client.uid),
+    );
   }, [rawTranscript, client.uid]);
 
-  // Completed (END + INTERRUPTED) messages shown as history.
-  // INTERRUPTED must be included — if the agent's first turn is cut off,
-  // messageList stays empty and the first interrupted turn is never shown.
-  const messageList = useMemo(() => getMessageList(transcript), [transcript]);
-
-  const currentInProgressMessage = useMemo(() => {
-    // The live partial turn renders separately from the completed history list.
-    return getCurrentInProgressMessage(transcript);
+  /*
+   * MESSAGE LIST
+   */
+  const messageList = useMemo(() => {
+    return getMessageList(transcript);
   }, [transcript]);
 
-  // Publish local mic once the track exists; usePublish waits for RTC connection.
+  /*
+   * CURRENT MESSAGE
+   */
+  const currentInProgressMessage = useMemo(() => {
+    return getCurrentInProgressMessage(
+      transcript,
+    );
+  }, [transcript]);
+
+  /*
+   * PUBLISH MICROPHONE
+   */
   usePublish([localMicrophoneTrack]);
 
-  useClientEvent(client, 'user-joined', (user) => {
-    if (user.uid.toString() === agentUID) setIsAgentConnected(true);
-  });
-
-  useClientEvent(client, 'user-left', (user) => {
-    if (user.uid.toString() === agentUID) setIsAgentConnected(false);
-  });
-
-  // Sync isAgentConnected with remoteUsers (covers cases where user-joined/left are missed)
-  useEffect(() => {
-    const isAgentInRemoteUsers = remoteUsers.some(
-      (user) => user.uid.toString() === agentUID,
-    );
-    setIsAgentConnected(isAgentInRemoteUsers);
-  }, [remoteUsers, agentUID]);
-
-  useClientEvent(client, 'connection-state-change', (curState) => {
-    setConnectionState(curState);
-  });
-
-  const connectionSeverity = useMemo<'normal' | 'warning' | 'error'>(() => {
-    // RTC transport problems take precedence; otherwise derive severity from captured issues.
-    if (
-      connectionState === 'DISCONNECTED' ||
-      connectionState === 'DISCONNECTING'
-    ) {
-      return 'error';
-    }
-    if (
-      connectionState === 'CONNECTING' ||
-      connectionState === 'RECONNECTING'
-    ) {
-      return 'warning';
-    }
-    if (connectionIssues.length === 0) {
-      return 'normal';
-    }
-    return connectionIssues.some(
-      (issue) => getConversationIssueSeverity(issue) === 'error',
-    )
-      ? 'error'
-      : 'warning';
-  }, [connectionState, connectionIssues]);
-
-  const visualizerState = useMemo(
-    () =>
-      mapAgentVisualizerState(agentState, isAgentConnected, connectionState),
-    [agentState, isAgentConnected, connectionState],
+  /*
+   * AGENT JOINED
+   */
+  useClientEvent(
+    client,
+    'user-joined',
+    (user) => {
+      if (
+        user.uid.toString() ===
+        agentUID
+      ) {
+        setIsAgentConnected(true);
+      }
+    },
   );
 
-  /**
-   * Mute/unmute via track.setEnabled() only — usePublish owns publish state.
-   * If we also unpublish in the toggle, usePublish and the button fight each other
-   * and break the MicButtonWithVisualizer Web Audio graph.
+  /*
+   * AGENT LEFT
    */
-  const handleMicToggle = useCallback(async () => {
-    const next = !isEnabled;
-    const track = localMicrophoneTrack;
-    if (!track) {
-      setIsEnabled(next);
-      return;
-    }
-    try {
-      await track.setEnabled(next);
-      setIsEnabled(next);
-    } catch (error) {
-      console.error('Failed to toggle microphone:', error);
-    }
-  }, [isEnabled, localMicrophoneTrack]);
+  useClientEvent(
+    client,
+    'user-left',
+    (user) => {
+      if (
+        user.uid.toString() ===
+        agentUID
+      ) {
+        setIsAgentConnected(false);
+      }
+    },
+  );
 
-  const handleTokenWillExpire = useCallback(async () => {
-    if (!onTokenWillExpire || !joinedUID) return;
-    try {
-      // RTC and RTM renew independently, but the quickstart fetches both in one request.
-      const { rtcToken, rtmToken } = await onTokenWillExpire(
-        joinedUID.toString(),
+  /*
+   * CHECK REMOTE USERS
+   */
+  useEffect(() => {
+    const isAgentInRemoteUsers =
+      remoteUsers.some(
+        (user) =>
+          user.uid.toString() ===
+          agentUID,
       );
-      await client?.renewToken(rtcToken);
-      await rtmClient.renewToken(rtmToken);
-    } catch (error) {
-      console.error('Failed to renew Agora token:', error);
-    }
-  }, [client, onTokenWillExpire, joinedUID, rtmClient]);
 
-  useClientEvent(client, 'token-privilege-will-expire', handleTokenWillExpire);
+    setIsAgentConnected(
+      isAgentInRemoteUsers,
+    );
+  }, [
+    remoteUsers,
+    agentUID,
+  ]);
 
-  const handleEndConversation = useCallback(async () => {
-    onEndConversation();
-  }, [onEndConversation]);
+  /*
+   * CONNECTION STATE
+   */
+  useClientEvent(
+    client,
+    'connection-state-change',
+    (curState) => {
+      setConnectionState(curState);
+    },
+  );
+
+  /*
+   * CONNECTION SEVERITY
+   */
+  const connectionSeverity =
+    useMemo<
+      'normal' | 'warning' | 'error'
+    >(() => {
+      if (
+        connectionState ===
+          'DISCONNECTED' ||
+        connectionState ===
+          'DISCONNECTING'
+      ) {
+        return 'error';
+      }
+
+      if (
+        connectionState ===
+          'CONNECTING' ||
+        connectionState ===
+          'RECONNECTING'
+      ) {
+        return 'warning';
+      }
+
+      if (
+        connectionIssues.length ===
+        0
+      ) {
+        return 'normal';
+      }
+
+      return connectionIssues.some(
+        (issue) =>
+          getConversationIssueSeverity(
+            issue,
+          ) === 'error',
+      )
+        ? 'error'
+        : 'warning';
+    }, [
+      connectionState,
+      connectionIssues,
+    ]);
+
+  /*
+   * VISUALIZER STATE
+   */
+  const visualizerState = useMemo(
+    () =>
+      mapAgentVisualizerState(
+        agentState,
+        isAgentConnected,
+        connectionState,
+      ),
+    [
+      agentState,
+      isAgentConnected,
+      connectionState,
+    ],
+  );
+
+  /*
+   * MICROPHONE TOGGLE
+   */
+  const handleMicToggle =
+    useCallback(async () => {
+      const next = !isEnabled;
+
+      const track =
+        localMicrophoneTrack;
+
+      if (!track) {
+        setIsEnabled(next);
+        return;
+      }
+
+      try {
+        await track.setEnabled(next);
+        setIsEnabled(next);
+      } catch (error) {
+        console.error(
+          'Failed to toggle microphone:',
+          error,
+        );
+      }
+    }, [
+      isEnabled,
+      localMicrophoneTrack,
+    ]);
+
+  /*
+   * TOKEN RENEWAL
+   */
+  const handleTokenWillExpire =
+    useCallback(async () => {
+      if (
+        !onTokenWillExpire ||
+        !joinedUID
+      ) {
+        return;
+      }
+
+      try {
+        const {
+          rtcToken,
+          rtmToken,
+        } = await onTokenWillExpire(
+          joinedUID.toString(),
+        );
+
+        await client?.renewToken(
+          rtcToken,
+        );
+
+        await rtmClient.renewToken(
+          rtmToken,
+        );
+      } catch (error) {
+        console.error(
+          'Failed to renew Agora token:',
+          error,
+        );
+      }
+    }, [
+      client,
+      onTokenWillExpire,
+      joinedUID,
+      rtmClient,
+    ]);
+
+  /*
+   * TOKEN EXPIRATION EVENT
+   */
+  useClientEvent(
+    client,
+    'token-privilege-will-expire',
+    handleTokenWillExpire,
+  );
+
+  /*
+   * END CONVERSATION
+   *
+   * IMPORTANT:
+   * We do NOT wait for client.leave().
+   *
+   * The parent component must immediately
+   * hide the conversation UI.
+   *
+   * Agora cleanup happens in the background.
+   */
+  const handleEndConversation =
+    useCallback(() => {
+      console.log(
+        '[Phoenix] End Conversation clicked',
+      );
+
+      /*
+       * Leave Agora RTC in background.
+       */
+      if (client) {
+        void client
+          .leave()
+          .then(() => {
+            console.log(
+              '[Phoenix] Agora RTC channel left',
+            );
+          })
+          .catch((error) => {
+            console.error(
+              '[Phoenix] Failed to leave Agora channel:',
+              error,
+            );
+          });
+      }
+
+      /*
+       * Immediately tell LandingPage
+       * to close the conversation.
+       */
+      onEndConversation();
+    }, [
+      client,
+      onEndConversation,
+    ]);
 
   return (
     <QuickstartConversationLayout
       statusPanel={
         <ConnectionStatusPanel
-          connectionState={connectionState}
-          connectionSeverity={connectionSeverity}
-          connectionIssues={connectionIssues}
-          isOpen={isConnectionDetailsOpen}
-          onToggle={() => setIsConnectionDetailsOpen((open) => !open)}
+          connectionState={
+            connectionState
+          }
+          connectionSeverity={
+            connectionSeverity
+          }
+          connectionIssues={
+            connectionIssues
+          }
+          isOpen={
+            isConnectionDetailsOpen
+          }
+          onToggle={() =>
+            setIsConnectionDetailsOpen(
+              (open) => !open,
+            )
+          }
         />
       }
-      pipelineMetrics={<QuickstartPipelineMetrics metrics={agentMetrics} />}
+      pipelineMetrics={
+        <QuickstartPipelineMetrics
+          metrics={agentMetrics}
+        />
+      }
       transcriptPanel={
         <QuickstartTranscriptPanel
           messageList={messageList}
-          currentInProgressMessage={currentInProgressMessage}
+          currentInProgressMessage={
+            currentInProgressMessage
+          }
           agentUID={agentUID}
         />
       }
@@ -493,12 +819,23 @@ export default function ConversationComponent({
           role="region"
           aria-label="AI agent status visualization"
         >
-          <AgentVisualizer state={visualizerState} size="lg" />
-          {remoteUsers.map((user) => (
-            <div key={user.uid} className="hidden">
-              <RemoteUser user={user} />
-            </div>
-          ))}
+          <AgentVisualizer
+            state={visualizerState}
+            size="lg"
+          />
+
+          {remoteUsers.map(
+            (user) => (
+              <div
+                key={user.uid}
+                className="hidden"
+              >
+                <RemoteUser
+                  user={user}
+                />
+              </div>
+            ),
+          )}
         </div>
       }
       controls={
@@ -510,19 +847,36 @@ export default function ConversationComponent({
           <div className="conversation-mic-host flex items-center justify-center">
             <MicButtonWithVisualizer
               isEnabled={isEnabled}
-              setIsEnabled={setIsEnabled}
-              track={localMicrophoneTrack}
-              onToggle={handleMicToggle}
+              setIsEnabled={
+                setIsEnabled
+              }
+              track={
+                localMicrophoneTrack
+              }
+              onToggle={
+                handleMicToggle
+              }
               className="overflow-visible"
-              aria-label={isEnabled ? 'Mute microphone' : 'Unmute microphone'}
+              aria-label={
+                isEnabled
+                  ? 'Mute microphone'
+                  : 'Unmute microphone'
+              }
               enabledColor="hsl(var(--primary))"
               disabledColor="hsl(var(--destructive))"
             />
           </div>
-          <MicrophoneSelector localMicrophoneTrack={localMicrophoneTrack} />
+
+          <MicrophoneSelector
+            localMicrophoneTrack={
+              localMicrophoneTrack
+            }
+          />
         </div>
       }
-      onEndConversation={handleEndConversation}
+      onEndConversation={
+        handleEndConversation
+      }
     />
   );
 }
