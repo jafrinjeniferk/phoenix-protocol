@@ -1,3 +1,4 @@
+
 'use client';
 
 import { useState, useEffect, useCallback, useMemo } from 'react';
@@ -732,14 +733,6 @@ export default function ConversationComponent({
 
   /*
    * END CONVERSATION
-   *
-   * IMPORTANT:
-   * We do NOT wait for client.leave().
-   *
-   * The parent component must immediately
-   * hide the conversation UI.
-   *
-   * Agora cleanup happens in the background.
    */
   const handleEndConversation =
     useCallback(() => {
@@ -747,9 +740,6 @@ export default function ConversationComponent({
         '[Phoenix] End Conversation clicked',
       );
 
-      /*
-       * Leave Agora RTC in background.
-       */
       if (client) {
         void client
           .leave()
@@ -766,10 +756,6 @@ export default function ConversationComponent({
           });
       }
 
-      /*
-       * Immediately tell LandingPage
-       * to close the conversation.
-       */
       onEndConversation();
     }, [
       client,
@@ -780,18 +766,10 @@ export default function ConversationComponent({
     <QuickstartConversationLayout
       statusPanel={
         <ConnectionStatusPanel
-          connectionState={
-            connectionState
-          }
-          connectionSeverity={
-            connectionSeverity
-          }
-          connectionIssues={
-            connectionIssues
-          }
-          isOpen={
-            isConnectionDetailsOpen
-          }
+          connectionState={connectionState}
+          connectionSeverity={connectionSeverity}
+          connectionIssues={connectionIssues}
+          isOpen={isConnectionDetailsOpen}
           onToggle={() =>
             setIsConnectionDetailsOpen(
               (open) => !open,
@@ -807,9 +785,7 @@ export default function ConversationComponent({
       transcriptPanel={
         <QuickstartTranscriptPanel
           messageList={messageList}
-          currentInProgressMessage={
-            currentInProgressMessage
-          }
+          currentInProgressMessage={currentInProgressMessage}
           agentUID={agentUID}
         />
       }
@@ -819,64 +795,28 @@ export default function ConversationComponent({
           role="region"
           aria-label="AI agent status visualization"
         >
-          <AgentVisualizer
-            state={visualizerState}
-            size="lg"
-          />
-
-          {remoteUsers.map(
-            (user) => (
-              <div
-                key={user.uid}
-                className="hidden"
-              >
-                <RemoteUser
-                  user={user}
-                />
-              </div>
-            ),
-          )}
-        </div>
-      }
-      controls={
-        <div
-          className="mx-auto flex w-fit items-center gap-3 rounded-full border border-border bg-card/80 px-4 py-2 backdrop-blur-md"
-          role="group"
-          aria-label="Audio controls"
-        >
-          <div className="conversation-mic-host flex items-center justify-center">
-            <MicButtonWithVisualizer
-              isEnabled={isEnabled}
-              setIsEnabled={
-                setIsEnabled
-              }
-              track={
-                localMicrophoneTrack
-              }
-              onToggle={
-                handleMicToggle
-              }
-              className="overflow-visible"
-              aria-label={
-                isEnabled
-                  ? 'Mute microphone'
-                  : 'Unmute microphone'
-              }
-              enabledColor="hsl(var(--primary))"
-              disabledColor="hsl(var(--destructive))"
-            />
+          <div className="text-lg text-muted-foreground">
+            Agent Visualizer Test
           </div>
 
-          <MicrophoneSelector
-            localMicrophoneTrack={
-              localMicrophoneTrack
-            }
-          />
+          {remoteUsers.map((user) => (
+            <div
+              key={user.uid}
+              className="hidden"
+            >
+              <RemoteUser user={user} />
+            </div>
+          ))}
         </div>
       }
-      onEndConversation={
-        handleEndConversation
-      }
+     controls={
+  <div className="mx-auto flex w-fit items-center gap-3 rounded-full border border-border bg-card/80 px-4 py-2">
+    <MicrophoneSelector
+      localMicrophoneTrack={localMicrophoneTrack}
+    />
+  </div>
+}
+      onEndConversation={handleEndConversation}
     />
   );
 }
