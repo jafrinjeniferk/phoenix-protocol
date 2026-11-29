@@ -972,18 +972,9 @@ export default function PhoenixDashboard() {
      SEVERITY
   ======================================================= */
 
-  const severity = useMemo(() => {
-    if (pipeline?.severity) {
-      return pipeline.severity;
-    }
-
-    return getSeverityFromFinding(
-      analystResult?.finding,
-    );
-  }, [
-    pipeline?.severity,
-    analystResult?.finding,
-  ]);
+  const severity =
+  pipeline?.severity ??
+  getSeverityFromFinding(analystResult?.finding);
 
   /* =======================================================
      CONFIDENCE
